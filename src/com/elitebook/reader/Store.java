@@ -3,10 +3,10 @@ import android.content.*;
 import java.io.*;
 import java.util.*;
 public class Store{
- public static final String APP_VERSION="1.0.8";
+ public static final String APP_VERSION="1.0.9";
  public static final String CATALOG_URL="https://raw.githubusercontent.com/mrbrown-mi/Elite-Book/main/catalog.tsv";
  public static final String RELEASE_URL="https://api.github.com/repos/mrbrown-mi/Elite-Book/releases/latest";
- public static final int BUNDLED_CATALOG_VERSION=4;
+ public static final int BUNDLED_CATALOG_VERSION=6;
  /** Legal catalogs may grow large; stream them, never hold several copies. */
  public static final int MAX_CATALOG_BYTES=25000000;
  public static class Book{
@@ -106,6 +106,10 @@ public class Store{
   if(version<=currentVersion)return "catalog v"+version+" is not newer than catalog v"+currentVersion;
   if(books<500)return "only "+books+" valid books (need 500+); rows must be https + pdf/epub + bn/en"
    +(skipped>0?", "+skipped+" rows skipped":"");
+  // Never silently drop most of a catalog: a file whose rows mostly use
+  // wrong language/format values would show only a small subset of books.
+  if(skipped>20&&skipped*100>(books+skipped))
+   return "catalog has "+skipped+" invalid rows vs "+books+" valid books — rows must be https + pdf/epub + bn/en; fix the catalog file";
   if(bn<100||en<100)return "need 100+ Bengali and 100+ English books (bn "+bn+", en "+en+")";
   return null;
  }
@@ -218,9 +222,19 @@ public class Store{
   catch(Exception e){return 0;}
  }
  public static List<Book> catalog(Context c){
-  List<Book> out;
-  try{BufferedReader r=openCatalog(c);out=parseCatalog(r);r.close();}
-  catch(Exception e){out=new ArrayList<>();}
+  List<Book> raw;
+  try{BufferedReader r=openCatalog(c);raw=parseCatalog(r);r.close();}
+  catch(Exception e){raw=new ArrayList<>();}
+  // Same book must not appear twice: dedupe by id and by
+  // title+author+language (duplicate editions), keeping a downloaded
+  // copy when one of them is already offline.
+  List<Book> out=new ArrayList<>();Map<String,Integer> seenAt=new HashMap<>();
+  for(Book b:raw){
+   String key=(b.title+"|"+b.author+"|"+b.lang).toLowerCase(Locale.US);
+   Integer at=seenAt.get(key);if(at==null)at=seenAt.get("id:"+b.id);
+   if(at==null){seenAt.put(key,out.size());seenAt.put("id:"+b.id,out.size());out.add(b);}
+   else if(!downloaded(c,out.get(at))&&downloaded(c,b))out.set(at,b);
+  }
   // imported
   SharedPreferences sp=prefs(c);
   for(String s:sp.getStringSet("imported",new HashSet<String>())){

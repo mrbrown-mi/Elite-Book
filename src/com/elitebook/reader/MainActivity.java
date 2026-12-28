@@ -16,7 +16,7 @@ import java.util.concurrent.*;
 public class MainActivity extends Activity{
  static final int BG=0xFFF6F8FC,INK=0xFF111827,MUT=0xFF6B7280,BLUE=0xFF2563EB,GREEN=0xFF059669,LINE=0xFFE5E7EB;
  static final int[] COLORS={0xFF2563EB,0xFF059669,0xFFEA580C,0xFF7C3AED,0xFFDC2626,0xFF0891B2,0xFFDB2777,0xFFD97706};
- List<Store.Book> books; String tab="home",langFilter="all",catFilter="All",query="";
+ List<Store.Book> books; String tab="home",langFilter="all",catFilter="All",query=""; int listLimit=120;
  LinearLayout root,content; ScrollView scroll; View navWrap;
  View navIndicator; OutlineIcon[] navIcons; TextView[] navLabels; int tabAnimToken=0;
  Store.Book detailBook; String prevTab="home"; Map<String,String> sizeCache=new HashMap<>();
@@ -183,19 +183,19 @@ public class MainActivity extends Activity{
    card.setOnClickListener(v->open(b));add(content,card,-1,-2,0,0,0,12);break;}
   EditText search=new EditText(this);search.setHint(t("Search title or author…","বই বা লেখক খুঁজুন…"));search.setText(query);
   search.setBackground(roundStroke(0xFFFFFFFF,16,LINE));search.setPadding(dp(14),dp(10),dp(14),dp(10));search.setSingleLine(true);
-  search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int b,int c){}public void onTextChanged(CharSequence s,int a,int b,int c){query=s.toString();renderList();}public void afterTextChanged(Editable e){}});
+  search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int b,int c){}public void onTextChanged(CharSequence s,int a,int b,int c){query=s.toString();listLimit=120;renderList();}public void afterTextChanged(Editable e){}});
   add(content,search,-1,-2,0,0,0,10);
   // language chips
   LinearLayout lc=row();
   String[][] langs={{"all",t("All","সব")},{"bn","বাংলা"},{"en","English"}};
   for(String[] l:langs){TextView chip=chip(l[1],langFilter.equals(l[0]));final String k=l[0];
-   chip.setOnClickListener(v->{langFilter=k;show();});add(lc,chip,-2,-2,0,0,8,0);}
+   chip.setOnClickListener(v->{langFilter=k;listLimit=120;show();});add(lc,chip,-2,-2,0,0,8,0);}
   add(content,lc,-1,-2,0,0,0,8);
   // category chips scroll
   HorizontalScrollView hs=new HorizontalScrollView(this);hs.setHorizontalScrollBarEnabled(false);
   LinearLayout cc=row();LinkedHashSet<String> cats=new LinkedHashSet<>();cats.add("All");
   for(Store.Book b:books)cats.add(b.cat);
-  for(String c:cats){TextView chip=chip(catBn(c),catFilter.equals(c));chip.setOnClickListener(v->{catFilter=c;show();});add(cc,chip,-2,-2,0,0,8,0);}
+  for(String c:cats){TextView chip=chip(catBn(c),catFilter.equals(c));chip.setOnClickListener(v->{catFilter=c;listLimit=120;show();});add(cc,chip,-2,-2,0,0,8,0);}
   hs.addView(cc);add(content,hs,-1,-2,0,0,0,12);
   LinearLayout list=col();list.setTag("list");add(content,list,-1,-2,0,0,0,0);
   renderList();
@@ -209,15 +209,27 @@ public class MainActivity extends Activity{
  LinearLayout listView(){return (LinearLayout)content.findViewWithTag("list");}
  void renderList(){
   LinearLayout list=listView();if(list==null)return;list.removeAllViews();
-  int shown=0;
+  int shown=0,total=0;
   for(Store.Book b:books){
    if(!langFilter.equals("all")&&!b.lang.equals(langFilter))continue;
    if(!catFilter.equals("All")&&!b.cat.equals(catFilter))continue;
    if(!query.isEmpty()&&!(b.title+" "+b.author).toLowerCase().contains(query.toLowerCase()))continue;
-   list.addView(bookCard(b));shown++;if(shown>=120)break;
+   total++;
+   if(shown<listLimit){list.addView(bookCard(b));shown++;}
   }
   if(shown==0)list.addView(tv(t("No books found","কোনো বই পাওয়া যায়নি"),15,MUT,false));
-  else if(shown>=120)list.addView(tv(t("Showing first 120 — search to narrow","প্রথম ১২০টি — খুঁজে কমান"),12,MUT,false));
+  else{
+   list.addView(tv(t("Showing "+shown+" of "+total+" books","দেখানো হচ্ছে "+shown+" / "+total+"টি বই"),12,MUT,false));
+   if(shown<total){
+    Button more=new Button(this);more.setAllCaps(false);more.setTextSize(14);
+    more.setText(t("Load more books","আরো বই দেখুন"));
+    more.setBackground(round(BLUE,14));more.setTextColor(0xFFFFFFFF);
+    LinearLayout.LayoutParams mp=new LinearLayout.LayoutParams(-1,dp(50));mp.setMargins(0,dp(10),0,dp(16));
+    more.setLayoutParams(mp);
+    more.setOnClickListener(v->{listLimit+=120;renderList();});
+    list.addView(more);
+   }
+  }
  }
  View bookCard(Store.Book b){
   LinearLayout card=row();card.setBackground(round(0xFFFFFFFF,18));card.setPadding(dp(12),dp(12),dp(12),dp(12));card.setElevation(dp(1));

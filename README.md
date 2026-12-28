@@ -4,7 +4,7 @@ Bengali + English free legal book library. No ads.
 
 ## Features
 
-- 1,215 books: novel, story, poetry, Islamic, history, biography, science, self-help, thriller, children
+- 1,209 books: novel, story, poetry, Islamic, history, biography, science, self-help, thriller, children
 - Search, language and category filters, book details
 - Download on tap, read offline; pause/resume downloads
 - Import your own PDF / EPUB
