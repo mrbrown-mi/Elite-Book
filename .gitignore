@@ -1,0 +1,6 @@
+build/
+private/
+*.keystore
+keystore-password.txt
+*.apk
+*.idsig
