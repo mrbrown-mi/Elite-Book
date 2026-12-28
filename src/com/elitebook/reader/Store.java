@@ -25,13 +25,19 @@ public class Store{
  public static List<Book> parseCatalog(String tsv){
   List<Book> out=new ArrayList<>();
   if(tsv==null)return out;
-  for(String line:tsv.split("\\r?\\n")){
-   if(line.isEmpty()||line.startsWith("#")||line.startsWith("title\\t"))continue;
+  for(String raw:tsv.split("\\r?\\n")){
+   String line=raw.replace("\uFEFF","").trim();
+   if(line.isEmpty()||line.startsWith("#"))continue;
    String[] p=line.split("\\t",-1);if(p.length<8)continue;
+   // Header row (title/author/category/...) is metadata, never a book.
+   if(p[0].trim().equalsIgnoreCase("title")&&p[1].trim().equalsIgnoreCase("author")
+       &&p[2].trim().equalsIgnoreCase("category"))continue;
    Book b=new Book();b.title=p[0].trim();b.author=p[1].trim();b.cat=p[2].trim();b.lang=p[3].trim();
    b.format=p[4].trim().toLowerCase(Locale.US);b.url=p[5].trim();b.cover=p[6].trim();b.source=p[7].trim();
    if(p.length>8)try{b.sizeBytes=Long.parseLong(p[8].trim());}catch(Exception x){}
-   if(b.title.isEmpty()||b.author.isEmpty()||b.url.isEmpty())continue;
+   if(b.title.isEmpty()||b.author.isEmpty()||!b.url.startsWith("https://"))continue;
+   if(!b.format.equals("pdf")&&!b.format.equals("epub"))continue;
+   if(!b.lang.equals("bn")&&!b.lang.equals("en"))continue;
    b.id=hash(b.title+b.author+b.url);out.add(b);
   }
   return out;
