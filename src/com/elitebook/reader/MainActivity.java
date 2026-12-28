@@ -663,27 +663,55 @@ public class MainActivity extends Activity{
    .setPositiveButton("OK",null).show());
  }
 
- // ---- v1.0.6 remote catalog + app update (GitHub public) ----
+ // ---- remote catalog + app update (GitHub public) ----
  String httpText(String url)throws Exception{return httpText(url,false);}
  String httpText(String url,boolean fresh)throws Exception{
+  // Small text only (release JSON). Catalogs stream to a file instead.
+  HttpURLConnection con=openHttp(url,fresh);
+  int code=con.getResponseCode();
+  if(code!=200){con.disconnect();throw new IOException("HTTP "+code);}
+  InputStream in=new BufferedInputStream(con.getInputStream());
+  ByteArrayOutputStream o=new ByteArrayOutputStream();
+  byte[] buf=new byte[16384];int n;
+  while((n=in.read(buf))!=-1){o.write(buf,0,n);
+   if(o.size()>2000000){in.close();con.disconnect();throw new IOException("response too large");}}
+  in.close();con.disconnect();
+  return new String(o.toByteArray(),"UTF-8");
+ }
+ HttpURLConnection openHttp(String url,boolean fresh)throws Exception{
   // raw.githubusercontent serves Cache-Control: max-age=300; without a
   // cache-bust a manual check minutes after a catalog push reads the old
   // catalog from CDN cache and wrongly reports "up to date" (v1.0.6 bug).
   if(fresh)url=url+(url.contains("?")?"&":"?")+"t="+System.currentTimeMillis();
   HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
   con.setUseCaches(false);
-  con.setConnectTimeout(15000);con.setReadTimeout(30000);
+  con.setConnectTimeout(15000);con.setReadTimeout(60000);
   if(fresh){con.setRequestProperty("Cache-Control","no-cache");
    con.setRequestProperty("Pragma","no-cache");}
   con.setRequestProperty("User-Agent","EliteBook/"+Store.APP_VERSION);
   con.setRequestProperty("Accept","application/vnd.github+json,text/plain");
+  return con;
+ }
+ /** Stream the catalog to a temp file (25 MB cap) — a large legal list
+  *  never sits in memory as several String copies. */
+ File downloadCatalog()throws Exception{
+  HttpURLConnection con=openHttp(Store.CATALOG_URL,true);
   int code=con.getResponseCode();
   if(code!=200){con.disconnect();throw new IOException("HTTP "+code);}
-  InputStream in=con.getInputStream();ByteArrayOutputStream o=new ByteArrayOutputStream();
-  byte[] buf=new byte[32768];int n;
-  while((n=in.read(buf))!=-1){o.write(buf,0,n);if(o.size()>8000000)throw new IOException("too large");}
-  in.close();con.disconnect();
-  return new String(o.toByteArray(),"UTF-8");
+  long declared=con.getContentLengthLong();
+  if(declared>Store.MAX_CATALOG_BYTES){con.disconnect();
+   throw new IOException("catalog too large: "+(declared/1000000)+" MB (limit 25 MB)");}
+  File tmp=new File(getCacheDir(),"catalog_download.tsv.tmp");
+  InputStream in=new BufferedInputStream(con.getInputStream());
+  OutputStream o=new BufferedOutputStream(new FileOutputStream(tmp));
+  byte[] buf=new byte[32768];int n;long total=0;
+  try{
+   while((n=in.read(buf))!=-1){o.write(buf,0,n);total+=n;
+    if(total>Store.MAX_CATALOG_BYTES)
+     throw new IOException("catalog too large: over 25 MB (limit 25 MB)");}
+  }catch(Exception e){try{in.close();o.close();}catch(Exception x){}tmp.delete();con.disconnect();throw e;}
+  in.close();o.close();con.disconnect();
+  return tmp;
  }
  int compareVersion(String a,String b){
   String[] x=a.replaceFirst("^[vV]","").split("[^0-9]+"),y=b.replaceFirst("^[vV]","").split("[^0-9]+");
@@ -702,15 +730,21 @@ public class MainActivity extends Activity{
   if(manual)Toast.makeText(this,t("Checking for updates…","আপডেট দেখা হচ্ছে…"),Toast.LENGTH_SHORT).show();
   pool.submit(()->{
    boolean catalogUpdated=false;int catalogCount=0;String catalogError=null;
+   File catalogTmp=null;
    try{
-    String tsv=httpText(Store.CATALOG_URL,true);
-    int fetched=Store.catalogVersion(tsv),current=Store.currentCatalogVersion(this);
+    catalogTmp=downloadCatalog();
+    int fetched=Store.catalogVersion(catalogTmp),current=Store.currentCatalogVersion(this);
     if(fetched>current){
-     if(Store.saveRemoteCatalog(this,tsv)){catalogUpdated=true;catalogCount=Store.parseCatalog(tsv).size();}
-     else catalogError="catalog v"+fetched+" failed validation";
+     int[] meta=new int[2];
+     String err=Store.catalogFileError(catalogTmp,current,meta);
+     if(err!=null)catalogError="catalog v"+fetched+": "+err;
+     else if(Store.saveRemoteCatalogFile(this,catalogTmp,meta[0],meta[1])){
+      catalogUpdated=true;catalogCount=meta[1];}
+     else catalogError="catalog v"+fetched+" could not be saved";
     }else if(fetched<current)catalogError="server returned old catalog v"+fetched;
-    else if(Store.parseCatalog(tsv).size()<500)catalogError="catalog download incomplete";
+    else if(fetched==0)catalogError="catalog version header missing";
    }catch(Exception e){catalogError=e.getMessage();}
+   if(catalogTmp!=null&&catalogTmp.exists())catalogTmp.delete();
    String tag=null,apkUrl=null,releaseError=null;
    try{
     String json=httpText(Store.RELEASE_URL,manual);

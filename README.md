@@ -17,7 +17,7 @@ Bengali + English free legal book library. No ads.
 
 ## Updating the book list
 
-Edit `catalog.tsv`, increase `# elite-catalog-version:` by 1, and push to `main`. The app checks on open and from Profile → Check for updates, validates the new list, then keeps it for offline use. Keep existing rows unchanged so downloads and progress stay attached.
+Edit `catalog.tsv`, increase `# elite-catalog-version:` by 1, and push to `main`. The app checks on open and from Profile → Check for updates, validates the new list, then keeps it for offline use. Keep existing rows unchanged so downloads and progress stay attached. Catalog limit is 25 MB; rows must use `bn`/`en`, `pdf`/`epub`, and https links.
 
 ## Sources & attribution
 

@@ -3,106 +3,224 @@ import android.content.*;
 import java.io.*;
 import java.util.*;
 public class Store{
- public static final String APP_VERSION="1.0.7";
+ public static final String APP_VERSION="1.0.8";
  public static final String CATALOG_URL="https://raw.githubusercontent.com/mrbrown-mi/Elite-Book/main/catalog.tsv";
  public static final String RELEASE_URL="https://api.github.com/repos/mrbrown-mi/Elite-Book/releases/latest";
- public static final int BUNDLED_CATALOG_VERSION=2;
+ public static final int BUNDLED_CATALOG_VERSION=4;
+ /** Legal catalogs may grow large; stream them, never hold several copies. */
+ public static final int MAX_CATALOG_BYTES=25000000;
  public static class Book{
   public String id,title,author,cat,lang,format,url,cover,source,local;public long sizeBytes;
   public String fileName(){return id+"."+format;}
  }
  public static String hash(String s){int h=5381;for(int i=0;i<s.length();i++)h=h*33+s.charAt(i);return "b"+Integer.toHexString(h&0x7fffffff)+Integer.toHexString(s.length());}
+ static String cleanLine(String raw){
+  if(raw==null)return "";
+  String line=raw.replace("\uFEFF","").trim();
+  return line;
+ }
  public static int catalogVersion(String tsv){
   if(tsv==null)return 0;
-  for(String line:tsv.split("\\n")){
-   line=line.trim();
+  try{return catalogVersion(new BufferedReader(new StringReader(tsv)));}catch(Exception e){return 0;}
+ }
+ public static int catalogVersion(File f){
+  if(f==null||!f.exists())return 0;
+  try{BufferedReader r=new BufferedReader(new InputStreamReader(new FileInputStream(f),"UTF-8"));
+   int v=catalogVersion(r);r.close();return v;}catch(Exception e){return 0;}
+ }
+ static int catalogVersion(BufferedReader r)throws Exception{
+  String raw;int seen=0;
+  while((raw=r.readLine())!=null&&seen++<50){
+   String line=cleanLine(raw);
    if(line.startsWith("# elite-catalog-version:"))
     try{return Integer.parseInt(line.substring(line.indexOf(':')+1).trim());}catch(Exception e){return 0;}
    if(!line.startsWith("#")&&!line.isEmpty())break;
   }
   return 0;
  }
- public static List<Book> parseCatalog(String tsv){
+ static boolean isHeader(String[] p){
+  return p.length>=3&&p[0].trim().equalsIgnoreCase("title")
+   &&p[1].trim().equalsIgnoreCase("author")&&p[2].trim().equalsIgnoreCase("category");
+ }
+ /** One catalog row, or null for comment/header/invalid. Rules unchanged:
+  *  https link, pdf/epub only, bn/en only. BOM/CRLF tolerant. */
+ static Book parseRow(String raw){
+  String line=cleanLine(raw);
+  if(line.isEmpty()||line.startsWith("#"))return null;
+  String[] p=line.split("\t",-1);if(p.length<8||isHeader(p))return null;
+  Book b=new Book();b.title=p[0].trim();b.author=p[1].trim();b.cat=p[2].trim();b.lang=p[3].trim();
+  b.format=p[4].trim().toLowerCase(Locale.US);b.url=p[5].trim();b.cover=p[6].trim();b.source=p[7].trim();
+  if(p.length>8)try{b.sizeBytes=Long.parseLong(p[8].trim());}catch(Exception x){}
+  if(b.title.isEmpty()||b.author.isEmpty()||!b.url.startsWith("https://"))return null;
+  if(!b.format.equals("pdf")&&!b.format.equals("epub"))return null;
+  if(!b.lang.equals("bn")&&!b.lang.equals("en"))return null;
+  b.id=hash(b.title+b.author+b.url);return b;
+ }
+ public static List<Book> parseCatalog(BufferedReader r){
   List<Book> out=new ArrayList<>();
-  if(tsv==null)return out;
-  for(String raw:tsv.split("\\r?\\n")){
-   String line=raw.replace("\uFEFF","").trim();
-   if(line.isEmpty()||line.startsWith("#"))continue;
-   String[] p=line.split("\\t",-1);if(p.length<8)continue;
-   // Header row (title/author/category/...) is metadata, never a book.
-   if(p[0].trim().equalsIgnoreCase("title")&&p[1].trim().equalsIgnoreCase("author")
-       &&p[2].trim().equalsIgnoreCase("category"))continue;
-   Book b=new Book();b.title=p[0].trim();b.author=p[1].trim();b.cat=p[2].trim();b.lang=p[3].trim();
-   b.format=p[4].trim().toLowerCase(Locale.US);b.url=p[5].trim();b.cover=p[6].trim();b.source=p[7].trim();
-   if(p.length>8)try{b.sizeBytes=Long.parseLong(p[8].trim());}catch(Exception x){}
-   if(b.title.isEmpty()||b.author.isEmpty()||!b.url.startsWith("https://"))continue;
-   if(!b.format.equals("pdf")&&!b.format.equals("epub"))continue;
-   if(!b.lang.equals("bn")&&!b.lang.equals("en"))continue;
-   b.id=hash(b.title+b.author+b.url);out.add(b);
-  }
+  if(r==null)return out;
+  try{String raw;while((raw=r.readLine())!=null){Book b=parseRow(raw);if(b!=null)out.add(b);}}
+  catch(Exception e){}
   return out;
  }
- /** Validate before a remote catalog may replace the current one. IDs are
-  *  hash(title+author+url), so unchanged rows keep downloads/progress. */
+ public static List<Book> parseCatalog(String tsv){
+  if(tsv==null)return new ArrayList<>();
+  return parseCatalog(new BufferedReader(new StringReader(tsv)));
+ }
+ static int countCatalog(BufferedReader r){
+  int n=0;if(r==null)return 0;
+  try{String raw;while((raw=r.readLine())!=null)if(parseRow(raw)!=null)n++;}
+  catch(Exception e){}
+  return n;
+ }
+ /** Clear validation reason, or null when the catalog may replace the
+  *  current one. IDs are hash(title+author+url), so unchanged rows keep
+  *  downloads/progress. meta[0]=version, meta[1]=valid book count. */
+ static String validateCatalog(BufferedReader r,long bytes,int currentVersion,int[] meta){
+  if(bytes<10000)return "catalog too small ("+bytes+" bytes) — download incomplete?";
+  if(bytes>MAX_CATALOG_BYTES)return "catalog too large: "+(bytes/1000000)+" MB (limit 25 MB)";
+  boolean format=false;int version=0,books=0,bn=0,en=0,skipped=0;
+  Set<String> ids=new HashSet<>();
+  try{
+   String raw;
+   while((raw=r.readLine())!=null){
+    String line=cleanLine(raw);
+    if(line.isEmpty())continue;
+    if(line.startsWith("#")){
+     if(line.equals("# elite-catalog-format: 1"))format=true;
+     else if(line.startsWith("# elite-catalog-version:"))
+      try{version=Integer.parseInt(line.substring(line.indexOf(':')+1).trim());}catch(Exception e){}
+     continue;
+    }
+    String[] p=line.split("\t",-1);
+    if(isHeader(p))continue;
+    Book b=parseRow(raw);
+    if(b==null){skipped++;continue;}
+    if(!ids.add(b.id))return "duplicate book entry: "+b.title;
+    books++;if(b.lang.equals("bn"))bn++;else en++;
+   }
+  }catch(Exception e){return "catalog could not be read ("+e.getMessage()+")";}
+  if(meta!=null&&meta.length>=2){meta[0]=version;meta[1]=books;}
+  if(!format)return "missing '# elite-catalog-format: 1' header";
+  if(version<=0)return "missing '# elite-catalog-version:' header";
+  if(version<=currentVersion)return "catalog v"+version+" is not newer than catalog v"+currentVersion;
+  if(books<500)return "only "+books+" valid books (need 500+); rows must be https + pdf/epub + bn/en"
+   +(skipped>0?", "+skipped+" rows skipped":"");
+  if(bn<100||en<100)return "need 100+ Bengali and 100+ English books (bn "+bn+", en "+en+")";
+  return null;
+ }
+ public static String catalogError(String tsv,int currentVersion){
+  if(tsv==null)return "catalog download empty";
+  return validateCatalog(new BufferedReader(new StringReader(tsv)),tsv.length(),currentVersion,null);
+ }
+ public static String catalogFileError(File f,int currentVersion){
+  return catalogFileError(f,currentVersion,null);
+ }
+ public static String catalogFileError(File f,int currentVersion,int[] meta){
+  if(f==null||!f.exists())return "catalog download empty";
+  try{BufferedReader r=new BufferedReader(new InputStreamReader(
+     new BufferedInputStream(new FileInputStream(f)),"UTF-8"));
+   String err=validateCatalog(r,f.length(),currentVersion,meta);r.close();return err;
+  }catch(Exception e){return "catalog could not be read ("+e.getMessage()+")";}
+ }
  public static boolean validCatalog(String tsv,int currentVersion){
-  if(tsv==null||tsv.length()<10000||tsv.length()>8000000)return false;
-  if(!tsv.contains("# elite-catalog-format: 1"))return false;
-  if(catalogVersion(tsv)<=currentVersion)return false;
-  List<Book> books=parseCatalog(tsv);
-  if(books.size()<500)return false;
-  Set<String> ids=new HashSet<>();int bn=0,en=0;
-  for(Book b:books){
-   if(!b.url.startsWith("https://"))return false;
-   if(!b.format.equals("pdf")&&!b.format.equals("epub"))return false;
-   if(!b.lang.equals("bn")&&!b.lang.equals("en"))return false;
-   if(b.lang.equals("bn"))bn++;else en++;
-   if(!ids.add(b.id))return false;
-  }
-  return bn>=100&&en>=100;
+  return catalogError(tsv,currentVersion)==null;
  }
  public static File remoteCatalogFile(Context c){return new File(c.getFilesDir(),"catalog_remote.tsv");}
  public static String readText(File f){
-  try{FileInputStream in=new FileInputStream(f);ByteArrayOutputStream o=new ByteArrayOutputStream();
-   byte[] buf=new byte[32768];int n;while((n=in.read(buf))!=-1)o.write(buf,0,n);in.close();
-   return new String(o.toByteArray(),"UTF-8");}catch(Exception e){return null;}
+  if(f==null||!f.exists()||f.length()>MAX_CATALOG_BYTES)return null;
+  try{BufferedReader r=new BufferedReader(new InputStreamReader(
+     new BufferedInputStream(new FileInputStream(f)),"UTF-8"));
+   StringBuilder o=new StringBuilder((int)Math.min(f.length(),1<<20));
+   char[] buf=new char[16384];int n;
+   while((n=r.read(buf))!=-1){o.append(buf,0,n);if(o.length()>MAX_CATALOG_BYTES){r.close();return null;}}
+   r.close();
+   String s=o.toString();
+   return s.startsWith("\uFEFF")?s.substring(1):s;
+  }catch(Exception e){return null;}
  }
  public static String bundledCatalog(Context c){
-  try{InputStream in=c.getAssets().open("catalog.tsv");ByteArrayOutputStream o=new ByteArrayOutputStream();
-   byte[] buf=new byte[32768];int n;while((n=in.read(buf))!=-1)o.write(buf,0,n);in.close();
-   return new String(o.toByteArray(),"UTF-8");}catch(Exception e){return "";}
+  try{BufferedReader r=new BufferedReader(new InputStreamReader(
+     c.getAssets().open("catalog.tsv"),"UTF-8"));
+   StringBuilder o=new StringBuilder(1<<20);char[] buf=new char[16384];int n;
+   while((n=r.read(buf))!=-1)o.append(buf,0,n);
+   r.close();return o.toString();
+  }catch(Exception e){return "";}
  }
  public static int currentCatalogVersion(Context c){
-  int v=BUNDLED_CATALOG_VERSION;
-  String cached=readText(remoteCatalogFile(c));
-  if(cached!=null)v=Math.max(v,catalogVersion(cached));
-  return v;
+  return Math.max(BUNDLED_CATALOG_VERSION,catalogVersion(remoteCatalogFile(c)));
  }
  public static boolean saveRemoteCatalog(Context c,String tsv){
   if(!validCatalog(tsv,currentCatalogVersion(c)))return false;
   try{
    File tmp=new File(c.getFilesDir(),"catalog_remote.tsv.tmp");
-   FileOutputStream o=new FileOutputStream(tmp);o.write(tsv.getBytes("UTF-8"));o.close();
-   File dest=remoteCatalogFile(c);if(dest.exists())dest.delete();
-   if(!tmp.renameTo(dest))return false;
-   prefs(c).edit().putInt("catalogVersion",catalogVersion(tsv))
-    .putInt("catalogCount",parseCatalog(tsv).size())
-    .putLong("catalogUpdatedAt",System.currentTimeMillis()).apply();
-   return true;
+   BufferedOutputStream o=new BufferedOutputStream(new FileOutputStream(tmp));
+   o.write(tsv.getBytes("UTF-8"));o.close();
+   return installRemoteCatalog(c,tmp,catalogVersion(tsv),parseCatalog(tsv).size());
   }catch(Exception e){return false;}
+ }
+ /** Install an already-downloaded catalog file (streamed, validated). */
+ public static boolean saveRemoteCatalogFile(Context c,File downloaded,int version,int count){
+  try{
+   File tmp=new File(c.getFilesDir(),"catalog_remote.tsv.tmp");
+   if(!downloaded.getCanonicalPath().equals(tmp.getCanonicalPath())){
+    InputStream in=new BufferedInputStream(new FileInputStream(downloaded));
+    OutputStream o=new BufferedOutputStream(new FileOutputStream(tmp));
+    byte[] buf=new byte[32768];int n;long total=0;
+    while((n=in.read(buf))!=-1){o.write(buf,0,n);total+=n;
+     if(total>MAX_CATALOG_BYTES){in.close();o.close();tmp.delete();return false;}}
+    in.close();o.close();
+   }
+   return installRemoteCatalog(c,tmp,version,count);
+  }catch(Exception e){return false;}
+ }
+ static boolean installRemoteCatalog(Context c,File tmp,int version,int count){
+  File dest=remoteCatalogFile(c);
+  File old=new File(c.getFilesDir(),"catalog_remote.tsv.old");
+  if(old.exists())old.delete();
+  boolean hadOld=dest.exists();
+  if(hadOld&&!dest.renameTo(old))return false;
+  if(!tmp.renameTo(dest)){
+   if(hadOld)old.renameTo(dest);
+   return false;
+  }
+  if(old.exists())old.delete();
+  prefs(c).edit().putInt("catalogVersion",version)
+   .putInt("catalogCount",count)
+   .putLong("catalogUpdatedAt",System.currentTimeMillis()).apply();
+  return true;
+ }
+ static BufferedReader openCatalog(Context c)throws Exception{
+  File cached=remoteCatalogFile(c);
+  // Cached remote wins only when newer than bundled; a future app update
+  // shipping a newer bundled list is never rolled back. Offline: cache.
+  if(cached.exists()&&catalogVersion(cached)>BUNDLED_CATALOG_VERSION){
+   BufferedReader r=new BufferedReader(new InputStreamReader(
+    new BufferedInputStream(new FileInputStream(cached)),"UTF-8"));
+   if(countCatalog(r)>=500){
+    r.close();
+    return new BufferedReader(new InputStreamReader(
+     new BufferedInputStream(new FileInputStream(cached)),"UTF-8"));
+   }
+   r.close();
+  }
+  return new BufferedReader(new InputStreamReader(c.getAssets().open("catalog.tsv"),"UTF-8"));
  }
  public static String catalogText(Context c){
   String cached=readText(remoteCatalogFile(c));
-  // Cached remote wins only when newer than bundled; a future app update
-  // shipping a newer bundled list is never rolled back. Offline: cache.
   if(cached!=null&&catalogVersion(cached)>BUNDLED_CATALOG_VERSION
       &&parseCatalog(cached).size()>=500)return cached;
   return bundledCatalog(c);
  }
- /** Catalog books only — imported files are not counted (1215, not 1217). */
- public static int catalogCount(Context c){return parseCatalog(catalogText(c)).size();}
+ /** Catalog books only — imported files are not counted. */
+ public static int catalogCount(Context c){
+  try{BufferedReader r=openCatalog(c);int n=countCatalog(r);r.close();return n;}
+  catch(Exception e){return 0;}
+ }
  public static List<Book> catalog(Context c){
-  String text=catalogText(c);
-  List<Book> out=parseCatalog(text);
+  List<Book> out;
+  try{BufferedReader r=openCatalog(c);out=parseCatalog(r);r.close();}
+  catch(Exception e){out=new ArrayList<>();}
   // imported
   SharedPreferences sp=prefs(c);
   for(String s:sp.getStringSet("imported",new HashSet<String>())){
