@@ -655,7 +655,7 @@ public class MainActivity extends Activity{
    String cur=Store.prefs(this).getString("appLang","en");
    Store.prefs(this).edit().putString("appLang",cur.equals("bn")?"en":"bn").apply();show();});
   menuRow("reset",t("Check for updates","আপডেট দেখুন"),v->checkForUpdates(true));
-  menuRow("book",t("Book list: ","বইয়ের তালিকা: ")+books.size()+t(" books • catalog v","টি বই • ক্যাটালগ v")
+  menuRow("book",t("Book list: ","বইয়ের তালিকা: ")+Store.catalogCount(this)+t(" books • catalog v","টি বই • ক্যাটালগ v")
    +Store.currentCatalogVersion(this),v->checkForUpdates(true));
   menuRow("info",t("About & sources","সম্পর্কে ও উৎস"),v->new AlertDialog.Builder(this).setTitle("Elite Book")
    .setMessage(t("Free legal library, no ads. Books download from their source and read offline.\n\nSources & attribution:\n• Bengali classics — Wikisource (public domain)\n• English classics — Project Gutenberg\n• Islamic books — IslamHouse free distribution\n• Bengali classics — public-domain editions on Google Drive\n\nImported books stay only on your phone.\n\nBuilt with Muse",
@@ -664,9 +664,17 @@ public class MainActivity extends Activity{
  }
 
  // ---- v1.0.6 remote catalog + app update (GitHub public) ----
- String httpText(String url)throws Exception{
+ String httpText(String url)throws Exception{return httpText(url,false);}
+ String httpText(String url,boolean fresh)throws Exception{
+  // raw.githubusercontent serves Cache-Control: max-age=300; without a
+  // cache-bust a manual check minutes after a catalog push reads the old
+  // catalog from CDN cache and wrongly reports "up to date" (v1.0.6 bug).
+  if(fresh)url=url+(url.contains("?")?"&":"?")+"t="+System.currentTimeMillis();
   HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection();
+  con.setUseCaches(false);
   con.setConnectTimeout(15000);con.setReadTimeout(30000);
+  if(fresh){con.setRequestProperty("Cache-Control","no-cache");
+   con.setRequestProperty("Pragma","no-cache");}
   con.setRequestProperty("User-Agent","EliteBook/"+Store.APP_VERSION);
   con.setRequestProperty("Accept","application/vnd.github+json,text/plain");
   int code=con.getResponseCode();
@@ -689,18 +697,23 @@ public class MainActivity extends Activity{
  void checkForUpdates(boolean manual){
   long now=System.currentTimeMillis();
   long last=Store.prefs(this).getLong("lastUpdateCheck",0);
-  if(!manual&&now-last<6L*3600000)return;
+  if(!manual&&now-last<3600000L)return;
   Store.prefs(this).edit().putLong("lastUpdateCheck",now).apply();
   if(manual)Toast.makeText(this,t("Checking for updates…","আপডেট দেখা হচ্ছে…"),Toast.LENGTH_SHORT).show();
   pool.submit(()->{
    boolean catalogUpdated=false;int catalogCount=0;String catalogError=null;
    try{
-    String tsv=httpText(Store.CATALOG_URL);
-    if(Store.saveRemoteCatalog(this,tsv)){catalogUpdated=true;catalogCount=Store.parseCatalog(tsv).size();}
+    String tsv=httpText(Store.CATALOG_URL,true);
+    int fetched=Store.catalogVersion(tsv),current=Store.currentCatalogVersion(this);
+    if(fetched>current){
+     if(Store.saveRemoteCatalog(this,tsv)){catalogUpdated=true;catalogCount=Store.parseCatalog(tsv).size();}
+     else catalogError="catalog v"+fetched+" failed validation";
+    }else if(fetched<current)catalogError="server returned old catalog v"+fetched;
+    else if(Store.parseCatalog(tsv).size()<500)catalogError="catalog download incomplete";
    }catch(Exception e){catalogError=e.getMessage();}
    String tag=null,apkUrl=null,releaseError=null;
    try{
-    String json=httpText(Store.RELEASE_URL);
+    String json=httpText(Store.RELEASE_URL,manual);
     java.util.regex.Matcher m=java.util.regex.Pattern.compile("\"tag_name\"\\s*:\\s*\"([^\"]+)\"").matcher(json);
     if(m.find())tag=m.group(1);
     m=java.util.regex.Pattern.compile("\"browser_download_url\"\\s*:\\s*\"([^\"]+\\.apk)\"").matcher(json);
@@ -728,10 +741,10 @@ public class MainActivity extends Activity{
       .show();
     }else if(manual&&!cu){
      String msg;
-     if(ce!=null||re!=null)msg=t("Could not check online. Your saved book list still works offline.",
-                                  "অনলাইনে দেখা যায়নি। সংরক্ষিত বইয়ের তালিকা অফলাইনে চলবে।");
-     else msg=t("You are up to date.\n\nElite Book v"+Store.APP_VERSION+" • "+books.size()+" books • catalog v"+Store.currentCatalogVersion(this),
-                "সব আপডেট আছে।\n\nElite Book v"+Store.APP_VERSION+" • "+books.size()+"টি বই • ক্যাটালগ v"+Store.currentCatalogVersion(this));
+     if(ce!=null||re!=null)msg=t("Could not check online ("+(ce!=null?ce:re)+"). Your saved book list (catalog v"+Store.currentCatalogVersion(this)+") still works offline. Try again in a minute.",
+                                  "অনলাইনে দেখা যায়নি ("+(ce!=null?ce:re)+")। সংরক্ষিত তালিকা (ক্যাটালগ v"+Store.currentCatalogVersion(this)+") অফলাইনে চলবে। এক মিনিট পর আবার চেষ্টা করুন।");
+     else msg=t("You are up to date.\n\nElite Book v"+Store.APP_VERSION+" • "+Store.catalogCount(this)+" books • catalog v"+Store.currentCatalogVersion(this),
+                "সব আপডেট আছে।\n\nElite Book v"+Store.APP_VERSION+" • "+Store.catalogCount(this)+"টি বই • ক্যাটালগ v"+Store.currentCatalogVersion(this));
      new AlertDialog.Builder(this).setTitle(t("Check for updates","আপডেট দেখুন"))
       .setMessage(msg).setPositiveButton("OK",null).show();
     }

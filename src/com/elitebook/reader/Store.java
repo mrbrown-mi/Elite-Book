@@ -3,10 +3,10 @@ import android.content.*;
 import java.io.*;
 import java.util.*;
 public class Store{
- public static final String APP_VERSION="1.0.6";
+ public static final String APP_VERSION="1.0.7";
  public static final String CATALOG_URL="https://raw.githubusercontent.com/mrbrown-mi/Elite-Book/main/catalog.tsv";
  public static final String RELEASE_URL="https://api.github.com/repos/mrbrown-mi/Elite-Book/releases/latest";
- public static final int BUNDLED_CATALOG_VERSION=1;
+ public static final int BUNDLED_CATALOG_VERSION=2;
  public static class Book{
   public String id,title,author,cat,lang,format,url,cover,source,local;public long sizeBytes;
   public String fileName(){return id+"."+format;}
@@ -84,14 +84,18 @@ public class Store{
    return true;
   }catch(Exception e){return false;}
  }
- public static List<Book> catalog(Context c){
-  String text=null;
+ public static String catalogText(Context c){
   String cached=readText(remoteCatalogFile(c));
   // Cached remote wins only when newer than bundled; a future app update
   // shipping a newer bundled list is never rolled back. Offline: cache.
   if(cached!=null&&catalogVersion(cached)>BUNDLED_CATALOG_VERSION
-      &&parseCatalog(cached).size()>=500)text=cached;
-  if(text==null)text=bundledCatalog(c);
+      &&parseCatalog(cached).size()>=500)return cached;
+  return bundledCatalog(c);
+ }
+ /** Catalog books only — imported files are not counted (1215, not 1217). */
+ public static int catalogCount(Context c){return parseCatalog(catalogText(c)).size();}
+ public static List<Book> catalog(Context c){
+  String text=catalogText(c);
   List<Book> out=parseCatalog(text);
   // imported
   SharedPreferences sp=prefs(c);
